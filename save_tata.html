@@ -1,0 +1,443 @@
+
+<style>
+* { box-sizing: border-box; margin: 0; padding: 0; }
+#wrap { display: flex; flex-direction: column; align-items: center; gap: 10px; padding: 1rem 0; font-family: monospace; background: transparent; }
+#hud { display: flex; gap: 20px; font-size: 15px; color: #8ab0cc; align-items: center; width: 560px; justify-content: space-between; }
+#hud b { color: #e8f4ff; font-weight: 700; }
+#canvas-wrap { position: relative; width: 560px; height: 340px; }
+canvas { border: 0.5px solid #2a4060; border-radius: 10px; display: block; width: 560px; height: 340px; }
+#overlay { position: absolute; inset: 0; border-radius: 10px; background: rgba(4,8,20,0.96); display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; z-index: 10; padding: 28px; }
+#ov-title { font-size: 24px; font-weight: 700; color: #a0c8ff; letter-spacing: 3px; text-align: center; text-shadow: 0 0 20px #4080ff88; }
+#ov-story { font-size: 13px; color: #7090a8; text-align: center; max-width: 420px; line-height: 1.9; border-top: 0.5px solid #1a3050; padding-top: 12px; }
+#ov-controls { font-size: 13px; color: #506878; text-align: center; line-height: 2; border: 0.5px solid #1a3050; border-radius: 6px; padding: 10px 24px; background: rgba(255,255,255,0.03); }
+.btn { background: #1a3a6a; color: #a0c8ff; border: 0.5px solid #3060a0; border-radius: 8px; padding: 12px 36px; font-size: 16px; font-family: monospace; cursor: pointer; font-weight: 700; letter-spacing: 2px; margin-top: 4px; }
+.btn:hover { background: #2a5090; color: #e8f4ff; }
+#bottom-row { display: flex; width: 560px; justify-content: space-between; align-items: center; }
+#hint { font-size: 13px; color: #445566; }
+#btn-fs { background: transparent; color: #445566; border: 0.5px solid #2a3a50; border-radius: 6px; padding: 5px 14px; font-size: 13px; font-family: monospace; cursor: pointer; }
+#btn-fs:hover { color: #a0c8ff; border-color: #4060a0; }
+#dpad { display: none; gap: 8px; align-items: center; justify-content: center; }
+.dp { width: 52px; height: 52px; border-radius: 8px; border: 0.5px solid #2a3a50; background: #0a1828; font-size: 22px; cursor: pointer; display: flex; align-items: center; justify-content: center; user-select: none; color: #a0c8ff; }
+.dp:active { background: #1a3a6a; }
+@media (pointer: coarse) { #dpad { display: flex; } }
+</style>
+
+<div id="wrap">
+  <div id="hud">
+    <span>🗝 keys: <b id="score">0</b></span>
+    <span>lives: <b id="lives">❄❄❄</b></span>
+    <span>level: <b id="level">1</b> / 3</span>
+  </div>
+  <div id="canvas-wrap">
+    <canvas id="c" width="560" height="340"></canvas>
+    <div id="overlay">
+      <div id="ov-title">❄ SAVE TATA ❄</div>
+      <div id="ov-story">The White Walkers have taken Tata.<br>She is locked in an ice cage beyond the Wall.<br>Collect all the keys on each level to break her free.<br><br><em style="color:#4a6880">Winter is here.</em></div>
+      <div id="ov-controls">← → &nbsp;move &nbsp;·&nbsp; SPACE / ↑ &nbsp;jump<br>jump on a White Walker from above to defeat it</div>
+      <button class="btn" id="btn-action">▶ START</button>
+    </div>
+  </div>
+  <div id="bottom-row">
+    <div id="hint">← → move &nbsp;|&nbsp; space / ↑ jump &nbsp;|&nbsp; stomp walkers +3</div>
+    <button id="btn-fs">⛶ fullscreen</button>
+  </div>
+  <div id="dpad">
+    <div class="dp" id="dp-left">←</div>
+    <div class="dp" id="dp-jump">↑</div>
+    <div class="dp" id="dp-right">→</div>
+  </div>
+</div>
+
+<script>
+const canvas = document.getElementById('c');
+const ctx = canvas.getContext('2d');
+const W = 560, H = 340;
+const GRAVITY = 0.52, JUMP = -11.5, SPEED = 3.2;
+let keys = {}, gameOver = false, won = false, levelNum = 1, ticks = 0, started = false;
+let state, endScene = null;
+
+let snowflakes = [];
+for(let i=0;i<70;i++) snowflakes.push({x:Math.random()*W,y:Math.random()*H,r:Math.random()*1.5+0.4,spd:Math.random()*0.7+0.3,drift:Math.random()*0.5-0.25});
+
+const overlay = document.getElementById('overlay');
+const ovTitle = document.getElementById('ov-title');
+const ovStory = document.getElementById('ov-story');
+const ovControls = document.getElementById('ov-controls');
+const btnAction = document.getElementById('btn-action');
+
+function showOverlay(title, story, controls, btnText, onClickFn) {
+  ovTitle.innerHTML = title; ovStory.innerHTML = story;
+  ovControls.innerHTML = controls; ovControls.style.display = controls ? '' : 'none';
+  btnAction.textContent = btnText; btnAction.style.display = '';
+  btnAction.onclick = onClickFn;
+  overlay.style.display = 'flex';
+}
+function hideOverlay() { overlay.style.display = 'none'; }
+
+document.getElementById('btn-action').addEventListener('click', () => {
+  if (!started) { started = true; levelNum = 1; initState(); hideOverlay(); canvas.focus(); }
+});
+
+document.getElementById('btn-fs').addEventListener('click', () => {
+  const el = document.getElementById('canvas-wrap');
+  if (!document.fullscreenElement && !document.webkitFullscreenElement) {
+    const req = el.requestFullscreen || el.webkitRequestFullscreen || el.mozRequestFullScreen;
+    if (req) req.call(el);
+  } else { (document.exitFullscreen || document.webkitExitFullscreen).call(document); }
+});
+function onFSChange() {
+  const el = document.getElementById('canvas-wrap');
+  const isFS = document.fullscreenElement===el || document.webkitFullscreenElement===el;
+  if (isFS) {
+    const sc = Math.min(screen.width/W, screen.height/H);
+    canvas.style.width=Math.floor(W*sc)+'px'; canvas.style.height=Math.floor(H*sc)+'px';
+    el.style.cssText='position:relative;width:100vw;height:100vh;display:flex;align-items:center;justify-content:center;background:#040810;';
+  } else {
+    canvas.style.width='560px'; canvas.style.height='340px';
+    el.style.cssText='position:relative;width:560px;height:340px;';
+  }
+}
+document.addEventListener('fullscreenchange', onFSChange);
+document.addEventListener('webkitfullscreenchange', onFSChange);
+
+function makeLevels() {
+  return [
+    { platforms:[{x:0,y:300,w:560,h:16},{x:60,y:230,w:80,h:12},{x:200,y:200,w:80,h:12},{x:340,y:230,w:80,h:12},{x:440,y:170,w:80,h:12},{x:120,y:155,w:80,h:12},{x:260,y:130,w:80,h:12}],
+      keys:[{x:88,y:200},{x:228,y:170},{x:368,y:200},{x:468,y:140},{x:148,y:125},{x:288,y:100},{x:18,y:270},{x:520,y:270}],
+      enemies:[{x:180,y:282,vx:1.1},{x:360,y:282,vx:-1.3}] },
+    { platforms:[{x:0,y:300,w:560,h:16},{x:40,y:240,w:70,h:12},{x:160,y:210,w:70,h:12},{x:280,y:180,w:70,h:12},{x:400,y:150,w:70,h:12},{x:480,y:230,w:70,h:12},{x:100,y:140,w:70,h:12},{x:220,y:110,w:70,h:12},{x:340,y:110,w:70,h:12}],
+      keys:[{x:58,y:210},{x:178,y:180},{x:298,y:150},{x:418,y:120},{x:498,y:200},{x:118,y:110},{x:238,y:80},{x:358,y:80},{x:18,y:270},{x:508,y:270}],
+      enemies:[{x:140,y:282,vx:1.4},{x:310,y:282,vx:-1.2},{x:430,y:132,vx:0.9}] },
+    { platforms:[{x:0,y:300,w:560,h:16},{x:30,y:250,w:60,h:12},{x:130,y:220,w:60,h:12},{x:230,y:190,w:60,h:12},{x:330,y:160,w:60,h:12},{x:430,y:130,w:60,h:12},{x:330,y:240,w:60,h:12},{x:130,y:140,w:60,h:12},{x:230,y:110,w:60,h:12},{x:430,y:220,w:60,h:12}],
+      keys:[{x:48,y:220},{x:148,y:190},{x:248,y:160},{x:348,y:130},{x:448,y:100},{x:348,y:210},{x:148,y:110},{x:248,y:80},{x:448,y:190},{x:18,y:270},{x:518,y:270},{x:278,y:270}],
+      enemies:[{x:100,y:282,vx:1.6},{x:280,y:282,vx:-1.4},{x:460,y:282,vx:1.2},{x:360,y:142,vx:1.0}] }
+  ];
+}
+
+function initState() {
+  const lvl = makeLevels()[(levelNum-1)%3];
+  state = { px:20,py:250,pvx:0,pvy:0,onGround:false,lives:3,score:0,invincible:0,
+    platforms:lvl.platforms,
+    keys:lvl.keys.map(k=>({...k,alive:true,anim:Math.random()*Math.PI*2})),
+    enemies:lvl.enemies.map(e=>({...e,alive:true,vy:0})) };
+  gameOver=false; won=false; endScene=null;
+  document.getElementById('score').textContent='0';
+  document.getElementById('lives').textContent='❄❄❄';
+  document.getElementById('level').textContent=levelNum;
+}
+
+function rectHit(ax,ay,aw,ah,bx,by,bw,bh){return ax<bx+bw&&ax+aw>bx&&ay<by+bh&&ay+ah>by;}
+function resolve(ox,oy,vx,vy,pw,ph,pls){
+  let nx=ox+vx,ny=oy+vy,onGround=false;
+  for(const pl of pls){
+    if(rectHit(nx,ny,pw,ph,pl.x,pl.y,pl.w,pl.h)){
+      if((oy+ph)<=pl.y+6&&vy>=0){ny=pl.y-ph;vy=0;onGround=true;}
+      else if(oy>=pl.y+pl.h-6&&vy<0){ny=pl.y+pl.h;vy=0;}
+      else{nx=ox;vx=0;}
+    }
+  }
+  return{nx,ny,vx,vy,onGround};
+}
+
+function startEndScene() {
+  endScene = { t:0, tataX:W/2+85, doorOpen:0, codeVisible:false, restartVisible:false };
+}
+
+function update(){
+  if(!started||gameOver) return;
+  if(endScene){ endScene.t++; const t=endScene.t;
+    if(t<60) endScene.doorOpen=t/60;
+    if(t>70 && endScene.tataX > W/2-20) endScene.tataX-=1.6;
+    if(t===140) endScene.codeVisible=true;
+    if(t===280) endScene.restartVisible=true;
+    return;
+  }
+  if(won) return;
+  ticks++;
+  const s=state;
+  if(keys['ArrowLeft']||keys['a']) s.pvx=-SPEED;
+  else if(keys['ArrowRight']||keys['d']) s.pvx=SPEED;
+  else s.pvx*=0.75;
+  s.pvy+=GRAVITY;
+  const r=resolve(s.px,s.py,s.pvx,s.pvy,18,24,s.platforms);
+  s.px=Math.max(0,Math.min(W-18,r.nx)); s.py=r.ny; s.pvx=r.vx; s.pvy=r.vy; s.onGround=r.onGround;
+  if(s.py>H+60){loseLife();return;}
+  for(const k of s.keys){
+    if(k.alive&&rectHit(s.px,s.py,18,24,k.x,k.y,16,16)){k.alive=false;s.score++;}
+  }
+  for(const e of s.enemies){
+    if(!e.alive) continue;
+    e.vy=(e.vy||0)+GRAVITY;
+    const er=resolve(e.x,e.y,e.vx,e.vy,20,24,s.platforms);
+    e.x=er.nx;e.y=er.ny;e.vx=er.vx;e.vy=er.vy;
+    if(e.x<=0||e.x>=W-20) e.vx*=-1;
+    if(e.y>H+60) e.alive=false;
+    if(s.invincible===0&&rectHit(s.px+2,s.py+2,14,20,e.x+2,e.y+2,16,20)){
+      if(s.pvy>1&&s.py+20<e.y+10){e.alive=false;s.pvy=JUMP*0.5;s.score+=3;}
+      else{loseLife();return;}
+    }
+  }
+  if(s.invincible>0) s.invincible--;
+  if(s.keys.every(k=>!k.alive)){
+    won=true;
+    if(levelNum>=3){ startEndScene(); }
+    else {
+      showOverlay('🗝 LEVEL COMPLETE','One lock broken.<br>Tata is closer. The Walkers retreat.','','▶ NEXT LEVEL',
+        ()=>{ levelNum++; initState(); hideOverlay(); canvas.focus(); });
+    }
+  }
+  document.getElementById('score').textContent=s.score;
+  document.getElementById('lives').textContent='❄'.repeat(Math.max(0,s.lives));
+}
+
+function loseLife(){
+  state.lives--; state.invincible=80; state.px=20; state.py=250; state.pvx=0; state.pvy=0;
+  if(state.lives<=0){
+    gameOver=true;
+    showOverlay('❄ THE DEAD HAVE WON','Tata remains in the ice cage...','','↺ TRY AGAIN',
+      ()=>{ gameOver=false; levelNum=1; initState(); hideOverlay(); canvas.focus(); });
+  }
+  document.getElementById('lives').textContent='❄'.repeat(Math.max(0,state.lives));
+}
+
+// ---- DRAWING ----
+function drawBg(){
+  const grad=ctx.createLinearGradient(0,0,0,H);
+  grad.addColorStop(0,'#060c1e'); grad.addColorStop(1,'#0d1830');
+  ctx.fillStyle=grad; ctx.fillRect(0,0,W,H);
+  ctx.fillStyle='#c8daf8'; ctx.beginPath();ctx.arc(480,40,18,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#0d1830'; ctx.beginPath();ctx.arc(488,36,16,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#fff';
+  [[30,20],[80,15],[130,30],[200,10],[260,25],[310,18],[370,8],[420,22],[50,50],[160,45],[340,40],[500,30],[520,55],[15,70]].forEach(([sx,sy])=>ctx.fillRect(sx,sy,1,1));
+  ctx.fillStyle='#1a2a4a'; ctx.beginPath(); ctx.moveTo(0,H);
+  for(let i=0;i<=W;i+=40) ctx.lineTo(i,H-14+Math.sin(i*0.08)*8);
+  ctx.lineTo(W,H); ctx.fill();
+  ctx.fillStyle='#a0c8ff88';
+  for(const s of snowflakes){
+    s.y+=s.spd; s.x+=s.drift;
+    if(s.y>H){s.y=-2;s.x=Math.random()*W;}
+    if(s.x>W)s.x=0; if(s.x<0)s.x=W;
+    ctx.beginPath();ctx.arc(s.x,s.y,s.r,0,Math.PI*2);ctx.fill();
+  }
+}
+
+function drawPlatform(pl){
+  ctx.fillStyle='#1a3a6a'; ctx.fillRect(pl.x,pl.y,pl.w,pl.h);
+  ctx.fillStyle='#d0e8ff'; ctx.fillRect(pl.x,pl.y,pl.w,4);
+  ctx.fillStyle='#e8f4ff';
+  for(let i=0;i<pl.w;i+=12){ctx.beginPath();ctx.arc(pl.x+i+6,pl.y+2,4,Math.PI,0);ctx.fill();}
+  ctx.fillStyle='#ffffff30'; ctx.fillRect(pl.x+2,pl.y+5,pl.w-4,2);
+}
+
+function drawKey(k){
+  if(!k.alive) return;
+  const bob=Math.sin(ticks*0.06+k.anim)*3;
+  const x=Math.round(k.x), y=Math.round(k.y+bob);
+  ctx.fillStyle='#ffd70018'; ctx.beginPath();ctx.arc(x+8,y+6,11,0,Math.PI*2);ctx.fill();
+  ctx.strokeStyle='#FFD700'; ctx.lineWidth=2.5; ctx.lineCap='round';
+  ctx.beginPath();ctx.arc(x+6,y+5,5,0,Math.PI*2);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(x+11,y+5);ctx.lineTo(x+18,y+5);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(x+14,y+5);ctx.lineTo(x+14,y+8);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(x+17,y+5);ctx.lineTo(x+17,y+8);ctx.stroke();
+  ctx.strokeStyle='#fffacd'; ctx.lineWidth=1;
+  ctx.beginPath();ctx.arc(x+5,y+4,2,Math.PI+0.3,Math.PI*2-0.3);ctx.stroke();
+}
+
+function drawWalker(e){
+  if(!e.alive) return;
+  const x=Math.round(e.x), y=Math.round(e.y);
+  ctx.save();
+  if(e.vx<0){ctx.translate(x+20,0);ctx.scale(-1,1);ctx.translate(-x,0);}
+  ctx.fillStyle='#c8daf8'; ctx.fillRect(x+2,y+8,16,16);
+  ctx.fillStyle='#e8f4ff'; ctx.beginPath();ctx.arc(x+10,y+6,8,Math.PI,0);ctx.fill();
+  ctx.fillRect(x+2,y+6,16,6);
+  ctx.fillStyle='#0a0f1e'; ctx.beginPath();ctx.ellipse(x+10,y+5,4,3,0,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#4488ff'; ctx.fillRect(x+7,y+3,2,2); ctx.fillRect(x+12,y+3,2,2);
+  ctx.fillStyle='#88bbff'; ctx.fillRect(x+7,y+3,1,1); ctx.fillRect(x+12,y+3,1,1);
+  ctx.strokeStyle='#88ccff'; ctx.lineWidth=2; ctx.lineCap='round';
+  ctx.beginPath();ctx.moveTo(x+18,y+10);ctx.lineTo(x+26,y+2);ctx.stroke();
+  ctx.strokeStyle='#ffffff80'; ctx.lineWidth=1;
+  ctx.beginPath();ctx.moveTo(x+18,y+10);ctx.lineTo(x+26,y+2);ctx.stroke();
+  ctx.fillStyle='#a0b8d8'; ctx.fillRect(x+3,y+22,5,6); ctx.fillRect(x+12,y+22,5,6);
+  ctx.restore();
+}
+
+// Hero — neutral traveller
+function drawHero(){
+  const s=state;
+  if(s.invincible>0&&Math.floor(s.invincible/5)%2===1) return;
+  const x=Math.round(s.px), y=Math.round(s.py);
+  const moving=Math.abs(s.pvx)>0.5;
+  const lp=moving?Math.sin(ticks*0.28)*3:0;
+  ctx.fillStyle='#2a3a5a'; ctx.fillRect(x+1,y+10,16,14);
+  ctx.fillStyle='#1a2a4a'; ctx.beginPath();ctx.arc(x+9,y+5,7,Math.PI,0);ctx.fill();
+  ctx.fillRect(x+2,y+5,14,5);
+  ctx.fillStyle='#8090a8'; ctx.fillRect(x+3,y+9,12,4);
+  ctx.fillStyle='#d4b896'; ctx.fillRect(x+4,y+2,10,8);
+  ctx.fillStyle='#1a1a2e'; ctx.fillRect(x+6,y+4,2,2); ctx.fillRect(x+11,y+4,2,2);
+  ctx.fillStyle='#fff'; ctx.fillRect(x+6,y+4,1,1); ctx.fillRect(x+11,y+4,1,1);
+  if(ticks%40<20){ctx.fillStyle='#ffffff30';ctx.beginPath();ctx.arc(x+9,y+1,2,0,Math.PI*2);ctx.fill();}
+  ctx.fillStyle='#1a2a4a'; ctx.fillRect(x+3,y+22,5,5+lp); ctx.fillRect(x+10,y+22,5,5-lp);
+  ctx.fillStyle='#0a0f1e'; ctx.fillRect(x+2,y+26+lp,6,3); ctx.fillRect(x+10,y+26-lp,6,3);
+}
+
+// Tata — curly brunette
+function drawTata(tx, ty){
+  const x=Math.round(tx), y=Math.round(ty);
+  // legs
+  ctx.fillStyle='#FAEEDA'; ctx.fillRect(x-5,y+22,5,9); ctx.fillRect(x+0,y+22,5,9);
+  // shoes
+  ctx.fillStyle='#D85A30'; ctx.fillRect(x-6,y+29,6,3); ctx.fillRect(x+0,y+29,6,3);
+  // dress — purple
+  ctx.fillStyle='#9333ea'; ctx.fillRect(x-9,y+10,18,14);
+  ctx.fillStyle='#c4b5fd'; ctx.fillRect(x-5,y+10,10,4);
+  // body/neck
+  ctx.fillStyle='#FAEEDA'; ctx.fillRect(x-3,y+6,6,5);
+  // head
+  ctx.fillStyle='#FAEEDA'; ctx.beginPath();ctx.ellipse(x,y+2,7,7,0,0,Math.PI*2);ctx.fill();
+  // eyes — big dark
+  ctx.fillStyle='#1a0a2e'; ctx.beginPath();ctx.ellipse(x-3,y+1,2,2.5,0,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.ellipse(x+3,y+1,2,2.5,0,0,Math.PI*2);ctx.fill();
+  ctx.fillStyle='#fff'; ctx.fillRect(x-4,y,1,1); ctx.fillRect(x+2,y,1,1);
+  // blush
+  ctx.fillStyle='rgba(249,168,212,0.55)'; ctx.fillRect(x-6,y+4,3,2); ctx.fillRect(x+3,y+4,3,2);
+  // mouth
+  ctx.fillStyle='#D85A30'; ctx.fillRect(x-2,y+5,4,1.5);
+  // curly dark hair
+  ctx.fillStyle='#1a0a2e';
+  ctx.fillRect(x-6,y-5,12,6);
+  ctx.beginPath();ctx.arc(x-5,y-2,4,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.arc(x,  y-6,4,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.arc(x+5,y-2,4,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.arc(x-3,y-4,3,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.arc(x+3,y-4,3,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.arc(x-8,y+1,3,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.arc(x+8,y+1,3,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.arc(x-9,y+5,3,0,Math.PI*2);ctx.fill();
+  ctx.beginPath();ctx.arc(x+9,y+5,3,0,Math.PI*2);ctx.fill();
+}
+
+function drawEndScene(){
+  const e=endScene;
+  const grad=ctx.createLinearGradient(0,0,0,H);
+  grad.addColorStop(0,'#060c1e'); grad.addColorStop(1,'#0d1830');
+  ctx.fillStyle=grad; ctx.fillRect(0,0,W,H);
+  // snow (slow)
+  ctx.fillStyle='#a0c8ff55';
+  for(const s of snowflakes){
+    s.y+=s.spd*0.4; s.x+=s.drift;
+    if(s.y>H){s.y=-2;s.x=Math.random()*W;}
+    ctx.beginPath();ctx.arc(s.x,s.y,s.r,0,Math.PI*2);ctx.fill();
+  }
+  // floor
+  ctx.fillStyle='#1a2a4a'; ctx.fillRect(0,292,W,48);
+  ctx.fillStyle='#d0e8ff'; ctx.fillRect(0,292,W,5);
+
+  const cx=W/2, cy=155;
+  const cageW=84, cageH=100;
+  const cageX=cx-cageW/2, cageY=cy-cageH/2;
+
+  // glow
+  const glow=ctx.createRadialGradient(cx,cy,10,cx,cy,75);
+  glow.addColorStop(0,'rgba(100,180,255,0.18)'); glow.addColorStop(1,'rgba(0,0,0,0)');
+  ctx.fillStyle=glow; ctx.fillRect(cx-90,cy-90,180,180);
+
+  // cage bars
+  ctx.strokeStyle='#4488aa'; ctx.lineWidth=3;
+  ctx.strokeRect(cageX,cageY,cageW,cageH);
+  ctx.lineWidth=2.5;
+  for(let i=1;i<5;i++){ctx.beginPath();ctx.moveTo(cageX+i*(cageW/5),cageY);ctx.lineTo(cageX+i*(cageW/5),cageY+cageH);ctx.stroke();}
+  ctx.beginPath();ctx.moveTo(cageX,cageY+cageH/3);ctx.lineTo(cageX+cageW,cageY+cageH/3);ctx.stroke();
+  ctx.beginPath();ctx.moveTo(cageX,cageY+cageH*2/3);ctx.lineTo(cageX+cageW,cageY+cageH*2/3);ctx.stroke();
+
+  // door opening upward
+  const doorH=cageH*e.doorOpen;
+  if(doorH>0){
+    ctx.fillStyle='rgba(4,8,20,0.92)';
+    ctx.fillRect(cageX+2,cageY+cageH-doorH,cageW*0.46-2,doorH);
+  }
+
+  // Tata walking out
+  drawTata(e.tataX, 248);
+
+  // speech bubble
+  if(e.codeVisible){
+    const alpha=Math.min(1,(e.t-140)/25);
+    ctx.globalAlpha=alpha;
+    const bx=e.tataX+14, by=225;
+    ctx.fillStyle='#e8f4ff';
+    ctx.beginPath();ctx.roundRect(bx,by-58,150,56,8);ctx.fill();
+    ctx.strokeStyle='#4488aa';ctx.lineWidth=1.5;
+    ctx.beginPath();ctx.roundRect(bx,by-58,150,56,8);ctx.stroke();
+    // tail
+    ctx.fillStyle='#e8f4ff';
+    ctx.beginPath();ctx.moveTo(bx+8,by-2);ctx.lineTo(bx-4,by+8);ctx.lineTo(bx+20,by-2);ctx.fill();
+    // text
+    ctx.fillStyle='#1a2a4a'; ctx.font='bold 13px monospace'; ctx.textAlign='left';
+    ctx.fillText('The code word is:',bx+10,by-36);
+    ctx.font='bold 22px monospace'; ctx.fillStyle='#FFD700';
+    ctx.fillText('RUCCOLA',bx+16,by-10);
+    ctx.globalAlpha=1;
+  }
+
+  // restart button
+  if(e.restartVisible){
+    const alpha=Math.min(1,(e.t-280)/30);
+    ctx.globalAlpha=alpha;
+    ctx.fillStyle='#1a3a6a';
+    ctx.beginPath();ctx.roundRect(W/2-80,H-46,160,30,6);ctx.fill();
+    ctx.strokeStyle='#4488aa';ctx.lineWidth=1;
+    ctx.beginPath();ctx.roundRect(W/2-80,H-46,160,30,6);ctx.stroke();
+    ctx.fillStyle='#a0c8ff'; ctx.font='bold 14px monospace'; ctx.textAlign='center';
+    ctx.fillText('↺ PLAY AGAIN', W/2, H-26);
+    ctx.globalAlpha=1;
+  }
+  ctx.textAlign='left';
+}
+
+canvas.addEventListener('click',(ev)=>{
+  if(!endScene||!endScene.restartVisible) return;
+  const rect=canvas.getBoundingClientRect();
+  const mx=(ev.clientX-rect.left)*(W/rect.width);
+  const my=(ev.clientY-rect.top)*(H/rect.height);
+  if(mx>W/2-80&&mx<W/2+80&&my>H-46&&my<H-16){
+    endScene=null; levelNum=1; started=false; won=false; gameOver=false;
+    showOverlay('❄ SAVE TATA ❄',
+      'The White Walkers have taken Tata.<br>She is locked in an ice cage beyond the Wall.<br>Collect all the keys on each level to break her free.<br><br><em style="color:#4a6880">Winter is here.</em>',
+      '← → &nbsp;move &nbsp;·&nbsp; SPACE / ↑ &nbsp;jump<br>jump on a White Walker from above to defeat it',
+      '▶ START',
+      ()=>{ started=true; levelNum=1; initState(); hideOverlay(); canvas.focus(); }
+    );
+  }
+});
+
+function draw(){
+  if(endScene){drawEndScene();return;}
+  drawBg();
+  if(!started) return;
+  for(const pl of state.platforms) drawPlatform(pl);
+  for(const k of state.keys) drawKey(k);
+  for(const e of state.enemies) drawWalker(e);
+  drawHero();
+}
+
+function loop(){ update(); draw(); requestAnimationFrame(loop); }
+loop();
+
+function doJump(){
+  if(state&&state.onGround&&!gameOver&&!won&&started&&!endScene){state.pvy=JUMP;state.onGround=false;}
+}
+document.addEventListener('keydown',e=>{
+  keys[e.key]=true;
+  if([' ','ArrowUp','w'].includes(e.key)) doJump();
+  if([' ','ArrowLeft','ArrowRight','ArrowUp'].includes(e.key)) e.preventDefault();
+});
+document.addEventListener('keyup',e=>{keys[e.key]=false;});
+document.getElementById('dp-left').addEventListener('pointerdown',()=>keys['ArrowLeft']=true);
+document.getElementById('dp-left').addEventListener('pointerup',()=>keys['ArrowLeft']=false);
+document.getElementById('dp-left').addEventListener('pointerleave',()=>keys['ArrowLeft']=false);
+document.getElementById('dp-right').addEventListener('pointerdown',()=>keys['ArrowRight']=true);
+document.getElementById('dp-right').addEventListener('pointerup',()=>keys['ArrowRight']=false);
+document.getElementById('dp-right').addEventListener('pointerleave',()=>keys['ArrowRight']=false);
+document.getElementById('dp-jump').addEventListener('pointerdown',()=>doJump());
+</script>
